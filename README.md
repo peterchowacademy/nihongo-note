@@ -1,9 +1,9 @@
-# 日本語ノート — JLPT N5 Notebook (v0.3.2)
+# 日本語ノート — JLPT N5 Notebook (v0.4.0)
 
 A self-study notebook for JLPT N5: vocabulary, phrases and dialogues, grammar notes, number and counter tables,
-verb conjugation, particles, listening practice, question patterns from past papers, and a JLPT-format quiz with a mock exam.
+verb conjugation, particles, question patterns from past papers, flashcards with autoplay, and a JLPT-format quiz with a mock exam.
 
-Released 2026-11-21. Language proficiency: N5.
+Released 2026-12-28. Language proficiency: N5.
 
 ## Use it offline
 
@@ -24,10 +24,16 @@ The empty `.nojekyll` file tells GitHub Pages to serve the files as they are.
 
 1. Unzip the new release.
 2. In the repository, replace the old files with the new ones: `index.html`, the `css/` and `js/` folders, `standalone/` and `README.md`.
-3. Commit and push (or use "Add file → Upload files" on github.com and commit).
+3. Change the `?v=` number on the CSS and JS links in `index.html` if you edited those files yourself, then commit and push (or use "Add file → Upload files" on github.com and commit).
 4. GitHub Pages rebuilds automatically within a minute or two. If the old page still shows, do a hard refresh (Ctrl+Shift+R, or Cmd+Shift+R on Mac).
 
 Each visitor's own words and edits are kept in their browser, so a new release does not erase them.
+
+## Flashcard autoplay
+
+Open カード, pick a type and a lesson or category, then set when to stop (a number of words or minutes), the seconds for
+each side, whether to read the Japanese aloud, and whether to hide the reading until the card flips. Cards are random and
+do not repeat until the whole set has been shown.
 
 ## Files
 
@@ -36,7 +42,7 @@ Each visitor's own words and edits are kept in their browser, so a new release d
 | `index.html` | Page structure |
 | `css/style.css` | All styles (light and dark theme) |
 | `js/data-vocab.js` | Vocabulary, phrases, dialogues and grammar entries |
-| `js/data-drills.js` | Number tables, verb list, particles, listening scripts, question patterns, quiz banks |
+| `js/data-drills.js` | Number tables, verb list, particles, question patterns, quiz banks (including its listening questions) |
 | `js/app.js` | Application logic |
 | `standalone/nihongo-note.html` | Everything above in one file |
 
