@@ -36,7 +36,22 @@
     } catch (e) {}
     return {added: [], deletedSeedIds: [], overrides: {}};
   }
-  var userState = loadUserState();
+  // v0.3.1-v0.3.4 gave some words a shared or shifted id. A saved edit keeps its own word,
+  // so move it to the id that word has now.
+  var REPAIR_ID = /^(?:v3[1-9]|w3-[1-9]|n5v(?:28[3-9]|29\d|30\d)|tk1)$/;
+  function repairOverrides(st){
+    var out = {};
+    Object.keys(st.overrides).forEach(function(id){
+      var o = st.overrides[id], seed = seedById[id], target = id;
+      if (REPAIR_ID.test(id) && o && o.jp && (!seed || seed.jp !== o.jp)) {
+        SEED.forEach(function(e){ if (REPAIR_ID.test(e.id) && e.jp === o.jp) target = e.id; });
+      }
+      if (!out[target] || target === id) out[target] = o;
+    });
+    st.overrides = out;
+    return st;
+  }
+  var userState = repairOverrides(loadUserState());
   function saveUserState(){
     try { localStorage.setItem(USER_KEY, JSON.stringify(userState)); }
     catch (e) { console.warn("Could not save to this browser's storage:", e); }
@@ -56,7 +71,10 @@
     }).concat(userState.added);
   }
   var entries = allEntries();
-  function refreshEntries(){ entries = allEntries(); }
+  function refreshEntries(){
+    entries = allEntries();
+    fcState.deck = fcState.deck.map(function(d){ return entriesById(d.id) || d; });
+  }
   function entriesById(id){
     for (var i = 0; i < entries.length; i++) if (entries[i].id === id) return entries[i];
     return null;
@@ -92,9 +110,7 @@
     qpDrill = null;
     verbDrill = null;
     partDrill = null;
-    listenView = "home";
-    qrDrill = null;
-    convDrill = null;
+    fcEndAuto();
     stopSpeech();
     closeDetail();
     Array.prototype.forEach.call(tabsNav.querySelectorAll("button"), function(b){
@@ -113,6 +129,35 @@
   document.getElementById("tabNext").addEventListener("click", function(){ stepTab(1); });
   document.getElementById("tabFirst").addEventListener("click", function(){ var bs = tabsNav.querySelectorAll("button[data-tab]"); activateTab(bs[0]); });
   document.getElementById("tabLast").addEventListener("click", function(){ var bs = tabsNav.querySelectorAll("button[data-tab]"); activateTab(bs[bs.length - 1]); });
+
+  // Filter bar + list. The bar keeps its scroll position when a filter is tapped,
+  // and the selected filter is always brought into view.
+  function mountLayout(main, side){
+    var same = content.getAttribute("data-view") === activeTab;
+    var pos = same ? Array.prototype.map.call(content.querySelectorAll(".tagbar"), function(b){ return b.scrollLeft; }) : [];
+    var oldSide = content.querySelector(".side-filter"), sideTop = same && oldSide ? oldSide.scrollTop : 0;
+    var chips = Array.prototype.slice.call(content.querySelectorAll(".side-filter .tag-chip"));
+    var focused = same ? chips.indexOf(document.activeElement) : -1;
+    content.innerHTML = '<div class="list-layout"><div class="list-main">' + main + '</div>' + side + '</div>';
+    content.setAttribute("data-view", activeTab);
+    content.querySelectorAll(".tagbar").forEach(function(b, i){ if (pos[i]) b.scrollLeft = pos[i]; });
+    content.querySelector(".side-filter").scrollTop = sideTop;
+    if (focused !== -1) { var f = content.querySelectorAll(".side-filter .tag-chip")[focused]; if (f) f.focus({preventScroll: true}); }
+    revealActive();
+    if (same) {
+      var top = content.getBoundingClientRect().top;
+      if (top < 0) window.scrollTo(0, window.pageYOffset + top);
+    }
+  }
+  function revealActive(){
+    content.querySelectorAll(".tagbar").forEach(function(bar){
+      var a = bar.querySelector(".tag-chip.active");
+      if (!a) return;
+      var br = bar.getBoundingClientRect(), r = a.getBoundingClientRect(), pad = 28;
+      if (r.left < br.left + pad) bar.scrollLeft -= br.left + pad - r.left;
+      else if (r.right > br.right - pad) bar.scrollLeft += r.right - br.right + pad;
+    });
+  }
 
   function escapeHtml(s){
     return String(s == null ? "" : s).replace(/[&<>"']/g, function(c){
@@ -162,8 +207,9 @@
     var base = (/^[\u3040-\u30FF\u30FC\sー、。〜～・]+$/.test(r) && r) ? r : e.jp;
     return String(base).replace(/(^|\n)\s*[AB]：/g, "$1").replace(/（な）/g, "").replace(/[〜～\[\]／]/g, " ").replace(/[（）()]/g, " ").trim() || e.jp;
   }
+  var SPK_ICON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" fill="currentColor"/><path d="M15.2 9a4.2 4.2 0 0 1 0 6M17.8 6.4a7.9 7.9 0 0 1 0 11.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
   function speakerBtn(text, cls){
-    return '<button class="spk' + (cls ? " " + cls : "") + '" data-say="' + escapeHtml(text) + '" title="Listen" aria-label="Listen">🔊</button>';
+    return '<button class="spk' + (cls ? " " + cls : "") + '" data-say="' + escapeHtml(text) + '" title="Listen" aria-label="Listen">' + SPK_ICON + '</button>';
   }
   function wireSpeakers(root){
     (root || content).querySelectorAll("[data-say]").forEach(function(b){
@@ -223,23 +269,23 @@
   // ---------- Direction / position map ----------
   function directionMapHtml(){
     return '<div class="map-box">' +
-    '<svg viewBox="0 0 720 360" class="pos-map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Position words map">' +
+    '<div class="map-pair"><svg viewBox="0 0 490 360" class="pos-map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Town map: what is around the bank">' +
       '<rect x="0" y="250" width="480" height="40" class="mp-road"/><text x="8" y="275" class="mp-txt">道</text>' +
       '<g class="mp-g" data-k="g-park"><rect x="160" y="30" width="120" height="60" rx="4" class="mp-park"/><text x="220" y="66" class="mp-txt mp-c">公園</text><text x="220" y="22" class="mp-tag mp-c">後ろ</text></g>' +
       '<g class="mp-g" data-k="g-super"><rect x="30" y="130" width="110" height="100" rx="3" class="mp-bld"/><text x="85" y="185" class="mp-txt mp-c">スーパー</text><text x="85" y="122" class="mp-tag mp-c">左</text><text x="85" y="245" class="mp-tag mp-c">隣</text></g>' +
       '<g class="mp-g" data-k="g-bank"><rect x="160" y="110" width="120" height="120" rx="3" class="mp-bld mp-bank"/><text x="220" y="175" class="mp-txt mp-c mp-big">銀行</text></g>' +
       '<g class="mp-g" data-k="g-cafe"><rect x="300" y="130" width="80" height="100" rx="3" class="mp-bld"/><text x="340" y="185" class="mp-txt mp-c">喫茶店</text><text x="340" y="122" class="mp-tag mp-c">右</text><text x="340" y="245" class="mp-tag mp-c">間</text></g>' +
       '<g class="mp-g" data-k="g-book"><rect x="400" y="130" width="70" height="100" rx="3" class="mp-bld"/><text x="435" y="185" class="mp-txt mp-c">本屋</text></g>' +
-      '<g class="mp-g" data-k="g-post"><rect x="213" y="234" width="14" height="16" rx="2" class="mp-post"/><text x="248" y="246" class="mp-tag">前</text></g>' +
-      '<g class="mp-g" data-k="g-hosp"><rect x="160" y="300" width="120" height="50" rx="3" class="mp-bld"/><text x="220" y="330" class="mp-txt mp-c">病院</text><text x="220" y="298" class="mp-tag mp-c">向かい</text></g>' +
-      '<g class="mp-g" data-k="g-sta"><rect x="390" y="300" width="80" height="50" rx="3" class="mp-bld"/><text x="430" y="330" class="mp-txt mp-c">駅</text><text x="430" y="298" class="mp-tag mp-c">近く</text></g>' +
-      '<line x1="495" y1="20" x2="495" y2="340" class="mp-div"/>' +
+      '<g class="mp-g" data-k="g-post"><rect x="196" y="230" width="76" height="24" fill="transparent"/><rect x="213" y="234" width="14" height="16" rx="2" class="mp-post"/><text x="248" y="246" class="mp-tag">前</text></g>' +
+      '<g class="mp-g" data-k="g-hosp"><rect x="160" y="300" width="120" height="50" rx="3" class="mp-bld"/><text x="220" y="330" class="mp-txt mp-c">病院</text><text x="220" y="295" class="mp-tag mp-c">向かい</text></g>' +
+      '<g class="mp-g" data-k="g-sta"><rect x="390" y="300" width="80" height="50" rx="3" class="mp-bld"/><text x="430" y="330" class="mp-txt mp-c">駅</text><text x="430" y="295" class="mp-tag mp-c">近く</text></g>' +
+    '</svg><svg viewBox="500 92 232 268" class="pos-map" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="On, under, inside and outside">' +
       '<rect x="510" y="150" width="190" height="12" rx="2" class="mp-desk"/><rect x="520" y="162" width="10" height="80" class="mp-desk"/><rect x="680" y="162" width="10" height="80" class="mp-desk"/><text x="705" y="160" class="mp-txt">机</text>' +
       '<g class="mp-g" data-k="g-bookd"><rect x="565" y="128" width="44" height="22" rx="2" class="mp-bld"/><text x="587" y="144" class="mp-txt mp-c">本</text><text x="587" y="118" class="mp-tag mp-c">上</text></g>' +
       '<g class="mp-g" data-k="g-cat"><ellipse cx="605" cy="212" rx="20" ry="14" class="mp-ani"/><text x="605" y="217" class="mp-txt mp-c">猫</text><text x="605" y="244" class="mp-tag mp-c">下</text></g>' +
       '<g class="mp-g" data-k="g-ball"><rect x="640" y="275" width="60" height="55" rx="3" class="mp-bld"/><text x="670" y="345" class="mp-txt mp-c">箱</text><circle cx="670" cy="306" r="11" class="mp-ball"/><text x="670" y="268" class="mp-tag mp-c">中</text></g>' +
       '<g class="mp-g" data-k="g-dog"><ellipse cx="585" cy="305" rx="22" ry="15" class="mp-ani"/><text x="585" y="310" class="mp-txt mp-c">犬</text><text x="585" y="338" class="mp-tag mp-c">外</text></g>' +
-    '</svg>' +
+    '</svg></div>' +
     '<div class="map-cap" id="mapCap">點地圖上的建築物或動物，看例句並聽發音。<span class="detail-sub">[名詞]の＋方位詞＋に＋あります／います</span></div></div>';
   }
   function wireDirectionMap(root){
@@ -277,20 +323,18 @@
   function antLabel(b){ var e = findVocabBase(b); return e ? e.jp : b; }
 
   function rowHtml(e, compact){
-    var canSpeak = e.category !== "grammar";
+    var canSpeak = e.category !== "grammar", ants = antList(e);
     return '<div class="entry-row' + (compact ? ' compact' : '') + '" data-open="' + e.id + '">' +
-      '<div class="row-head"><span class="cat-mono" title="' + CAT_TITLE[e.category] + '">' + CAT_LABEL[e.category] + '</span></div>' +
       '<div class="entry-main">' +
-        '<div class="jp-line">' + (e.lesson === "N5 Colour" ? colourSwatch(e.jp) : "") + escapeHtml(e.jp) + (canSpeak ? speakerBtn(speakTextFor(e)) : "") + '</div>' +
-        (e.reading ? '<div class="reading">' + escapeHtml(e.reading) + '</div>' : '') +
+        '<div class="jp-line">' + (compact ? '<span class="cat-mono" title="' + CAT_TITLE[e.category] + '">' + CAT_LABEL[e.category] + '</span>' : '') +
+          (tagsOf(e).indexOf("N5 Colour") !== -1 ? colourSwatch(e.jp) : "") + '<button class="word">' + escapeHtml(e.jp) + '</button></div>' +
+        (e.reading && e.reading !== e.jp ? '<div class="reading">' + escapeHtml(e.reading) + '</div>' : '') +
         '<div class="meaning">' + escapeHtml(e.meaning) + '</div>' +
-        (antList(e).length ? '<div class="ant">⇄ ' + escapeHtml(antList(e).map(antLabel).join("・")) + '</div>' : '') +
+        (ants.length ? '<div class="ant">⇄ ' + escapeHtml(ants.map(antLabel).join("・")) + '</div>' : '') +
         (e.notes && !compact ? '<div class="notes">' + escapeHtml(e.notes) + '</div>' : '') +
       '</div>' +
-      '<div class="row-side">' +
-        chipsHtml(e) +
-        (compact ? '' : '<button class="del-btn" data-del="' + e.id + '" title="Delete">✕</button>') +
-      '</div>' +
+      '<div class="row-tags">' + chipsHtml(e) + '</div>' +
+      '<div class="row-spk">' + (canSpeak ? speakerBtn(speakTextFor(e)) : '') + '</div>' +
     '</div>';
   }
 
@@ -302,8 +346,8 @@
       side += '<button class="tag-chip' + (tagFilter === t ? " active" : "") + '" data-tag="' + escapeHtml(t) + '">' + escapeHtml(t) + '</button>';
     });
     side += '</div></aside>';
-    var main = '<div class="toolbar"><input type="search" id="searchBox" autocomplete="off" placeholder="Search Japanese, kana, or meaning…" value="' + escapeHtml(searchText) + '"></div><div id="listResults"></div>';
-    content.innerHTML = '<div class="list-layout"><div class="list-main">' + main + '</div>' + side + '</div>';
+    var main = '<div class="toolbar"><input type="search" id="searchBox" autocomplete="off" placeholder="漢字, かな or English" aria-label="Search words" value="' + escapeHtml(searchText) + '"><button class="btn" data-add>＋ Add</button></div><div id="listResults"></div>';
+    mountLayout(main, side);
 
     renderResults(category);
 
@@ -333,6 +377,10 @@
     updateFooterCount();
   }
 
+  function toListTop(){
+    var top = content.getBoundingClientRect().top;
+    if (top < 0) window.scrollTo(0, window.pageYOffset + top);
+  }
   function renderResults(category){
     var box = document.getElementById("listResults");
     if (!box) return;
@@ -347,20 +395,19 @@
     if (pageIdx < 0) pageIdx = 0;
     var start = pageIdx * pageSize;
     var pageItems = list.slice(start, start + pageSize);
-    function pagerHtml(){
-      return '<div class="pager"><label class="pager-size-wrap">Show <select class="pager-size">' +
-        [10,20,50].map(function(n){ return '<option value="' + n + '"' + (pageSize === n ? ' selected' : '') + '>' + n + '</option>'; }).join("") +
-        '</select></label><span class="pager-nav"><button class="btn pager-prev"' + (pageIdx === 0 ? ' disabled' : '') + '>‹ Prev</button><span class="pager-pos">' + (pageIdx + 1) + ' / ' + pages + '</span><button class="btn pager-next"' + (pageIdx >= pages - 1 ? ' disabled' : '') + '>Next ›</button></span></div>';
+    function navHtml(){
+      return '<span class="pager-nav"><button class="btn pager-prev" aria-label="Previous page"' + (pageIdx === 0 ? ' disabled' : '') + '>‹</button><span class="pager-pos">' + (pageIdx + 1) + ' / ' + pages + '</span><button class="btn pager-next" aria-label="Next page"' + (pageIdx >= pages - 1 ? ' disabled' : '') + '>›</button></span>';
     }
-    var html = '<p class="count-note">' + total + ' ' + (total === 1 ? "entry" : "entries") + (tagFilter ? ' · ' + escapeHtml(tagFilter) : '') + (total > pageSize ? ' · showing ' + (start + 1) + '–' + Math.min(start + pageSize, total) : '') + ' — tap a word for examples &amp; conjugation</p>';
+    var html = '<div class="pager"><p class="count-note">' + total + ' ' + (total === 1 ? "entry" : "entries") + (total > pageSize ? ', showing ' + (start + 1) + '–' + Math.min(start + pageSize, total) : '') + '</p>' + (pages > 1 ? navHtml() : '') + '</div>';
     if (!total) {
-      html += '<div class="empty-state">Nothing matches here. Try "All", clear the search, or tap + to add.</div>';
+      html += '<div class="empty-state">Nothing matches here. Pick "All", clear the search, or tap Add.</div>';
     } else {
-      if (total > 10) html += pagerHtml();
       html += '<div class="entry-list">';
       pageItems.forEach(function(e){ html += rowHtml(e, false); });
       html += '</div>';
-      if (total > pageSize) html += pagerHtml();
+      if (total > 10) html += '<div class="pager"><label class="pager-size-wrap">Show <select class="pager-size">' +
+        [10,20,50].map(function(n){ return '<option value="' + n + '"' + (pageSize === n ? ' selected' : '') + '>' + n + '</option>'; }).join("") +
+        '</select> per page</label>' + (pages > 1 ? navHtml() : '') + '</div>';
     }
     if (q) {
       var TAB_NAME = {vocab: "語彙 Vocabulary", phrase: "フレーズ Phrases", grammar: "文法 Grammar"};
@@ -376,7 +423,7 @@
     }
     if (q) {
       var vhits = VERB_LIST.filter(function(v){ return verbHay(v).indexOf(q) !== -1; }).slice(0, 6);
-      if (vhits.length) html += '<p class="count-note xfind">Also found in <strong>活用 Verbs</strong> (' + vhits.length + '): ' + vhits.map(function(v){ return escapeHtml(v[0]); }).join("・") + ' <button class="btn" id="goVerbs">Open in Verbs →</button></p>';
+      if (vhits.length) html += '<p class="count-note xfind">Also found in <strong>活用 Verbs</strong> (' + vhits.length + '): ' + vhits.map(function(v){ return escapeHtml(v[0]); }).join("・") + ' <button class="btn" id="goVerbs">Open in Verbs</button></p>';
     }
     if (category === "vocab" && tagFilter === "N5 Direction") html = directionMapHtml() + html;
     box.innerHTML = html;
@@ -387,22 +434,12 @@
       sel.addEventListener("change", function(){ pageSize = parseInt(sel.value, 10); savePageSize(); pageIdx = 0; renderResults(category); });
     });
     box.querySelectorAll(".pager-prev").forEach(function(b){
-      b.addEventListener("click", function(){ if (pageIdx > 0) { pageIdx--; renderResults(category); box.scrollIntoView({block: "start", behavior: "smooth"}); } });
+      b.addEventListener("click", function(){ if (pageIdx > 0) { pageIdx--; renderResults(category); toListTop(); } });
     });
     box.querySelectorAll(".pager-next").forEach(function(b){
-      b.addEventListener("click", function(){ pageIdx++; renderResults(category); box.scrollIntoView({block: "start", behavior: "smooth"}); });
+      b.addEventListener("click", function(){ pageIdx++; renderResults(category); toListTop(); });
     });
 
-    box.querySelectorAll("[data-del]").forEach(function(btn){
-      btn.addEventListener("click", function(ev){
-        ev.stopPropagation();
-        var id = btn.getAttribute("data-del");
-        if (confirm("Delete this entry?")) {
-          deleteEntry(id);
-          renderResults(category);
-        }
-      });
-    });
     box.querySelectorAll(".seal-chip[data-lesson]").forEach(function(chip){
       chip.addEventListener("click", function(ev){
         ev.stopPropagation();
@@ -432,13 +469,15 @@
     if (e.category !== "vocab") return null;
     var jp = e.jp, notes = e.notes || "";
     if (/[〜～\[]/.test(jp)) return null;
+    var tags = tagsOf(e);
+    if (tags.indexOf("N5 Greet") !== -1) return null;
     if (jp === "いい／良い") {
       return {kind: "い形容詞（不規則）", rows: [
         ["現在", "いいです"], ["否定", "よくないです"], ["過去", "よかったです"], ["過去否定", "よくなかったです"], ["副詞形", "よく"]
       ]};
     }
     var isNa = /な-adjective|な形容詞/.test(notes) || /（な）/.test(jp);
-    var isI = !isNa && /い-adjective|い形容詞/.test(notes);
+    var isI = !isNa && (/い-adjective|い形容詞/.test(notes) || tags.indexOf("N5 Adj") !== -1);
     var r = String(e.reading || "").split("／")[0].trim();
     var rOk = /^[\u3040-\u30FF\u30FCー]+$/.test(r);
     if (isNa) {
@@ -454,8 +493,10 @@
     if (isI && /い$/.test(jp)) {
       var stem = jp.slice(0, -1);
       var rstem = (rOk && /い$/.test(r)) ? r.slice(0, -1) : stem;
+      var now = [stem + "いです", rstem + "いです"];
+      if (/いい$/.test(jp)) { stem = stem.slice(0, -1) + "よ"; rstem = rstem.slice(0, -1) + "よ"; }
       return {kind: "い形容詞", rows: [
-        ["現在", stem + "いです", rstem + "いです"],
+        ["現在", now[0], now[1]],
         ["否定", stem + "くないです", rstem + "くないです"],
         ["過去", stem + "かったです", rstem + "かったです"],
         ["過去否定", stem + "くなかったです", rstem + "くなかったです"],
@@ -496,8 +537,8 @@
     var refs = crossRefs(e);
     var base = baseWordOf(e);
     var html = '<div class="detail">' +
-      '<div class="detail-top"><button class="btn" id="detailClose">← Back</button><span class="detail-actions">' +
-      '<button class="btn" id="detailEdit">✎ Edit</button>' +
+      '<div class="detail-top"><button class="btn" id="detailClose">Back</button><span class="detail-actions">' +
+      '<button class="btn" id="detailEdit">Edit</button>' +
       '<a class="jisho-link" href="https://jisho.org/search/' + encodeURIComponent(base) + '" target="_blank" rel="noopener">Jisho 辞書 ↗</a></span></div>' +
       '<div class="detail-word' + (e.jp.length > 24 ? ' long' : '') + '">' + escapeHtml(e.jp) + (canSpeak ? speakerBtn(speakTextFor(e), "big") : "") + '</div>' +
       (e.reading ? '<div class="detail-reading">' + escapeHtml(e.reading) + '</div>' : '') +
@@ -523,14 +564,25 @@
       refs.forEach(function(o){ html += rowHtml(o, true); });
       html += '</div>';
     }
-    html += '</div>';
+    html += '<div class="detail-foot"><button class="btn danger" id="detailDelete">Delete this entry</button></div></div>';
 
     detailOverlay = document.createElement("div");
     detailOverlay.className = "detail-overlay";
     detailOverlay.innerHTML = html;
     document.body.appendChild(detailOverlay);
+    document.body.classList.add("locked");
     document.getElementById("detailClose").addEventListener("click", closeDetail);
     document.getElementById("detailEdit").addEventListener("click", function(){ closeDetail(); openEditModal(e); });
+    document.getElementById("detailDelete").addEventListener("click", function(){
+      if (!confirm("Delete this entry?")) return;
+      deleteEntry(e.id);
+      closeDetail();
+      fcState.deck = fcState.deck.filter(function(x){ return x.id !== e.id; });
+      fcState.pos = 0;
+      if (activeTab === "vocab" || activeTab === "phrase" || activeTab === "grammar") renderResults(activeTab);
+      else if (activeTab === "flashcards" && !fcAuto) renderFlashcards();
+      updateFooterCount();
+    });
     detailOverlay.addEventListener("click", function(ev){ if (ev.target === detailOverlay) closeDetail(); });
     detailOverlay.querySelectorAll("[data-open]").forEach(function(row){
       row.addEventListener("click", function(){
@@ -543,7 +595,13 @@
   function closeDetail(){
     if (detailOverlay && detailOverlay.parentNode) detailOverlay.parentNode.removeChild(detailOverlay);
     detailOverlay = null;
+    document.body.classList.remove("locked");
   }
+  document.addEventListener("keydown", function(ev){
+    if (ev.key !== "Escape") return;
+    if (!overlay.classList.contains("hidden")) { overlay.classList.add("hidden"); resetModal(); }
+    else closeDetail();
+  });
 
   // ---------- Numbers & counters (数) ----------
   var numDrill = null;
@@ -595,11 +653,13 @@
       });
       html += '</div>';
     });
-    content.innerHTML = '<div class="list-layout"><div class="list-main">' + html + '</div>' + side + '</div>';
+    mountLayout(html, side);
     document.getElementById("numDrillBtn").addEventListener("click", function(){ startNumDrill(); renderNumbers(); });
     content.querySelectorAll("[data-jump]").forEach(function(c){
       c.addEventListener("click", function(){
         var el = document.getElementById(c.getAttribute("data-jump"));
+        content.querySelectorAll("[data-jump]").forEach(function(x){ x.classList.toggle("active", x === c); });
+        revealActive();
         if (el) el.scrollIntoView({behavior: "smooth", block: "start"});
       });
     });
@@ -659,9 +719,7 @@
     });
   }
 
-  // ---------- Listening practice (聴解) ----------
-  var listenView = "home";
-  var qrDrill = null, convDrill = null;
+  // ---------- Speech helpers (used by 設問, Quiz and Flashcards) ----------
   var listenSlow = false;
 
   function stopSpeech(){ if (window.speechSynthesis) { try { speechSynthesis.cancel(); } catch (e) {} } }
@@ -684,43 +742,10 @@
     } catch (e) {}
   }
   function spkPitch(spk){ return spk === "女" ? 1.25 : 0.75; }
-  function qrPlayParts(q){
-    var parts = [{t: q.item.q, p: 1}];
-    for (var i = 0; i < q.shuffled.length; i++) parts.push({t: (i + 1) + "番。" + q.shuffled[i], p: 0.85});
-    return parts;
-  }
   function convPlayParts(item){
     var parts = item.lines.map(function(l){ return {t: l[1], p: spkPitch(l[0])}; });
     parts.push({t: item.q, p: 1});
     return parts;
-  }
-  function buildListenDrill(items){
-    var qs = shuffleArr(items).map(function(it){
-      return {item: it, shuffled: shuffleArr(it.opts.slice()), correct: it.opts[0]};
-    });
-    return {questions: qs, idx: 0, score: 0, answered: false, missed: []};
-  }
-  function renderListening(){
-    if (listenView === "qr" && qrDrill) { renderListenDrill(qrDrill, "qr"); return; }
-    if (listenView === "conv" && convDrill) { renderListenDrill(convDrill, "conv"); return; }
-    stopSpeech();
-    var html = '<p class="count-note">JLPT 聴解形式的聽力練習——先聽、再作答，答完才看逐字稿＋中譯。使用裝置內建日語語音（離線可用）。</p>';
-    html += '<label class="listen-slow"><input type="checkbox" id="slowToggle"' + (listenSlow ? ' checked' : '') + '> 慢速播放（0.7x）</label>';
-    html += '<div class="pack-grid">' +
-      '<button class="pack-card" id="packQR"><span class="pack-jp">即時応答</span><span class="pack-en">Quick Response · ' + LISTEN_QR.length + ' 題</span><span class="pack-desc">聽一句話，從三個「用聽的」回應中選出正確的——選項不會先顯示文字，跟真實考試一樣。</span></button>' +
-      '<button class="pack-card" id="packConv"><span class="pack-jp">会話</span><span class="pack-en">Conversations · ' + LISTEN_CONV.length + ' 題</span><span class="pack-desc">聽一段兩人對話（男女聲音不同），回答 JLPT 式問題，答完可逐句重播＋中譯。</span></button>' +
-    '</div>';
-    html += '<div class="pack-grid"><button class="pack-card" id="packQP"><span class="pack-jp">設問パターン</span><span class="pack-en">Question patterns · 過去問</span><span class="pack-desc">聽力常見問句已移到「設問」分頁：依考試題型整理，附中文翻譯和練習。</span></button></div>';
-    html += '<h3 class="detail-h">真人語音資源</h3><div class="native-links">' +
-      '<a href="https://youtube.com/playlist?list=PLkGU7DnOLgRMl-h4NxxrGbK-UdZHIXzKQ" target="_blank" rel="noopener">▶ The Nihongo Nook — N5 聴解 Practice Tests（59部影片）</a>' +
-      '<a href="https://www.jlpt.jp/e/samples/sample09.html" target="_blank" rel="noopener">▶ JLPT 官方 N5 樣題＋聽力音檔（免費）</a>' +
-    '</div>';
-    content.innerHTML = html;
-    document.getElementById("slowToggle").addEventListener("change", function(ev){ listenSlow = ev.target.checked; });
-    document.getElementById("packQR").addEventListener("click", function(){ qrDrill = buildListenDrill(LISTEN_QR); listenView = "qr"; renderListening(); });
-    document.getElementById("packConv").addEventListener("click", function(){ convDrill = buildListenDrill(LISTEN_CONV); listenView = "conv"; renderListening(); });
-    document.getElementById("packQP").addEventListener("click", function(){ qpFilter = "聴解12"; activateTab(tabsNav.querySelector('button[data-tab="patterns"]')); });
-    updateFooterCount();
   }
   // ---------- 設問 Question patterns (past papers, merged with the old common-questions list) ----------
   var qpFilter = "", qpDrill = null;
@@ -752,7 +777,7 @@
       });
       main += '</div>';
     });
-    content.innerHTML = '<div class="list-layout"><div class="list-main">' + main + '</div>' + side + '</div>';
+    mountLayout(main, side);
     content.querySelectorAll("[data-qs]").forEach(function(c){ c.addEventListener("click", function(){ qpFilter = c.getAttribute("data-qs") || ""; renderPatterns(); }); });
     document.getElementById("qpDrillBtn").addEventListener("click", function(){ startQPDrill(); renderPatterns(); });
     document.getElementById("slowToggle").addEventListener("change", function(ev){ listenSlow = ev.target.checked; });
@@ -827,98 +852,6 @@
     document.getElementById("qpNext").addEventListener("click", function(){ d.idx++; d.answered = false; stopSpeech(); renderQPDrill(); });
   }
 
-  function renderListenDrill(d, kind){
-    if (d.idx >= d.questions.length) {
-      stopSpeech();
-      var html = '<div class="quiz-summary"><div class="big-score">' + d.score + ' / ' + d.questions.length + '</div>';
-      if (d.missed.length) {
-        html += '<p class="count-note">要再聽一次：</p><ul>';
-        d.missed.forEach(function(m){ html += '<li><strong>' + escapeHtml(m.item.q) + '</strong> — ' + escapeHtml(m.correct) + '</li>'; });
-        html += '</ul>';
-      } else {
-        html += '<p class="count-note">全對——完璧です！</p>';
-      }
-      html += '<div class="start-row"><button class="btn primary" id="lAgain">再來一次</button> <button class="btn" id="lBack">回到聴解</button></div></div>';
-      content.innerHTML = html;
-      document.getElementById("lAgain").addEventListener("click", function(){
-        if (kind === "qr") qrDrill = buildListenDrill(LISTEN_QR); else convDrill = buildListenDrill(LISTEN_CONV);
-        renderListening();
-      });
-      document.getElementById("lBack").addEventListener("click", function(){ listenView = "home"; qrDrill = null; convDrill = null; renderListening(); });
-      return;
-    }
-    var q = d.questions[d.idx];
-    var html2 = '<div class="quiz-feedback-row"><span class="quiz-q">' + (kind === "qr" ? "即時応答" : "会話") + ' · 第 ' + (d.idx + 1) + ' 題／共 ' + d.questions.length + ' 題</span><span class="quiz-score-line">Score: ' + d.score + '</span></div>';
-    html2 += '<div class="listen-controls"><button class="btn primary" id="playBtn">▶ 再播放</button><label class="listen-slow"><input type="checkbox" id="slowToggle"' + (listenSlow ? ' checked' : '') + '> 慢速</label></div>';
-    if (kind === "qr") {
-      html2 += '<p class="count-note">聽完後選出正確的回應（選項用聽的，先不看字！）</p><div class="quiz-options qr-opts">';
-      q.shuffled.forEach(function(opt, i){
-        html2 += '<button class="quiz-opt" data-r="' + escapeHtml(opt) + '"><span class="qr-num">' + (i + 1) + '番</span><span class="qr-text">' + escapeHtml(opt) + '</span><span class="quiz-mark"></span></button>';
-      });
-      html2 += '</div>';
-    } else {
-      html2 += '<div class="listen-q">' + escapeHtml(q.item.q) + '</div>';
-      html2 += '<div class="quiz-options">';
-      q.shuffled.forEach(function(opt){
-        html2 += '<button class="quiz-opt" data-r="' + escapeHtml(opt) + '">' + escapeHtml(opt) + '<span class="quiz-mark"></span></button>';
-      });
-      html2 += '</div>';
-    }
-    html2 += '<div id="transcriptWrap"></div>';
-    html2 += '<div class="start-row" id="lNextWrap" style="display:none;"><button class="btn primary" id="lNext">下一題</button></div>';
-    content.innerHTML = html2;
-
-    var playParts = kind === "qr" ? qrPlayParts(q) : convPlayParts(q.item);
-    document.getElementById("playBtn").addEventListener("click", function(){ speakSeq(playParts); });
-    document.getElementById("slowToggle").addEventListener("change", function(ev){ listenSlow = ev.target.checked; });
-    speakSeq(playParts);
-
-    var btns = content.querySelectorAll(".quiz-opt");
-    btns.forEach(function(b){
-      b.addEventListener("click", function(){
-        if (d.answered) return;
-        d.answered = true;
-        stopSpeech();
-        var chosen = b.getAttribute("data-r");
-        var ok = chosen === q.correct;
-        if (ok) d.score++; else d.missed.push(q);
-        btns.forEach(function(b2){
-          b2.disabled = true;
-          b2.classList.add("revealed");
-          var mk = b2.querySelector(".quiz-mark");
-          if (b2.getAttribute("data-r") === q.correct) { b2.classList.add("correct"); mk.textContent = "◯"; }
-          else if (b2.getAttribute("data-r") === chosen) { b2.classList.add("wrong"); mk.textContent = "✗"; }
-        });
-        var tw = document.getElementById("transcriptWrap");
-        var t = '<h3 class="detail-h">逐字稿・中譯 <span class="detail-sub">點任一句可重播</span></h3><div class="transcript">';
-        if (kind === "qr") {
-          t += '<button class="t-line" data-t="' + escapeHtml(q.item.q) + '" data-p="1"><span class="t-jp">' + escapeHtml(q.item.q) + '</span></button>';
-          t += '<p class="t-zh">' + escapeHtml(q.item.zh) + '</p>';
-        } else {
-          q.item.lines.forEach(function(l){
-            t += '<button class="t-line" data-t="' + escapeHtml(l[1]) + '" data-p="' + spkPitch(l[0]) + '"><span class="t-spk">' + escapeHtml(l[0]) + '</span><span class="t-jp">' + escapeHtml(l[1]) + '</span></button>';
-            t += '<p class="t-zh">' + escapeHtml(l[2]) + '</p>';
-          });
-          t += '<p class="t-zh t-q">' + escapeHtml(q.item.qzh) + '</p>';
-        }
-        t += '</div>';
-        tw.innerHTML = t;
-        tw.querySelectorAll(".t-line").forEach(function(tl){
-          tl.addEventListener("click", function(){
-            speakSeq([{t: tl.getAttribute("data-t"), p: parseFloat(tl.getAttribute("data-p")) || 1}]);
-          });
-        });
-        document.getElementById("lNextWrap").style.display = "block";
-      });
-    });
-    document.getElementById("lNext").addEventListener("click", function(){
-      d.idx++;
-      d.answered = false;
-      stopSpeech();
-      renderListening();
-    });
-  }
-
   // ---------- Verb transformation recap (活用) ----------
   var GODAN = {"う":["って","った","わない"],"つ":["って","った","たない"],"る":["って","った","らない"],"む":["んで","んだ","まない"],"ぶ":["んで","んだ","ばない"],"ぬ":["んで","んだ","なない"],"く":["いて","いた","かない"],"ぐ":["いで","いだ","がない"],"す":["して","した","さない"]};
   function conjOne(d, g){
@@ -956,7 +889,7 @@
       '</div></aside>';
     var main = '<p class="count-note">動詞五大變化總表：ます形（L4）→ 辭書形（L18）／て形（L14）／ない形（L17）／た形（L19）。點任何一格可以聽發音；<span class="irr-mark">紅色標記</span>＝長得像第II類、其實是第I類的陷阱動詞。</p>' +
       '<div class="listen-controls"><button class="btn primary" id="verbDrillBtn">變換練習（10題）</button></div>' +
-      '<div class="toolbar"><input type="search" id="verbSearch" autocomplete="off" placeholder="Search a verb (漢字・かな・English)…" value="' + escapeHtml(verbSearch) + '"></div>' +
+      '<div class="toolbar"><input type="search" id="verbSearch" autocomplete="off" placeholder="Search verbs: 漢字, かな or English" aria-label="Search verbs" value="' + escapeHtml(verbSearch) + '"></div>' +
       '<div id="verbResults"></div>' +
       '<h3 class="detail-h">變化規則速查</h3><div class="verb-rules">' +
       '<p><strong>第I類（五段）</strong>：ます形去ます後的音節在「い段」（き・ぎ・し・ち・に・ひ・み・り…）。て形：う・つ・る→って｜む・ぶ・ぬ→んで｜く→いて（行く→行って例外）｜ぐ→いで｜す→して。ない形：改成「あ段」＋ない（う→わない）。</p>' +
@@ -976,7 +909,7 @@
       '<p><strong>辭書形</strong>：〜ことができます（會…）・趣味は〜ことです・〜まえに（…之前）→ 泳ぐことができます。</p>' +
       '<p><strong>た形</strong>：〜たことがあります（曾經…）・〜たり〜たりします（又…又…）・〜たら（如果…）→ 行ったことがあります。</p>' +
       '</div>';
-    content.innerHTML = '<div class="list-layout"><div class="list-main">' + main + '</div>' + side + '</div>';
+    mountLayout(main, side);
     renderVerbResults();
     document.getElementById("verbDrillBtn").addEventListener("click", function(){ startVerbDrill(); renderVerbs(); });
     var sb = document.getElementById("verbSearch"), composing = false;
@@ -1064,7 +997,7 @@
     html2 += '<div class="quiz-jp">' + escapeHtml(q.v[0]) + '</div><div class="quiz-reading">' + escapeHtml(q.v[1]) + ' · ' + escapeHtml(q.v[5]) + '</div>';
     html2 += '<p class="count-note">→ <strong>' + escapeHtml(fm[1]) + '</strong>（' + fm[2] + '）是什麼？</p><div class="quiz-options">';
     q.options.forEach(function(opt){ html2 += '<button class="quiz-opt" data-r="' + escapeHtml(opt) + '">' + escapeHtml(opt) + '<span class="quiz-mark"></span></button>'; });
-    html2 += '</div><div class="start-row" id="vNextWrap" style="display:none;"><button class="btn primary" id="vNext">下一題</button></div>';
+    html2 += '</div><div id="vExplain"></div><div class="start-row" id="vNextWrap" style="display:none;"><button class="btn primary" id="vNext">下一題</button></div>';
     content.innerHTML = html2;
     var btns = content.querySelectorAll(".quiz-opt");
     btns.forEach(function(b){
@@ -1094,7 +1027,7 @@
     if (partDrill) { renderPartDrill(); return; }
     var side = '<aside class="side-filter"><p class="side-title">助詞 Particle</p><div class="tagbar"><button class="tag-chip' + (partFilter === "" ? " active" : "") + '" data-pp="">All</button>' +
       PARTICLES.map(function(x){ return '<button class="tag-chip' + (partFilter === x.p ? " active" : "") + '" data-pp="' + escapeHtml(x.p) + '">' + escapeHtml(x.p) + '</button>'; }).join("") + '</div></aside>';
-    var main = '<p class="count-note">每個助詞的全部用法，附課別、說明、例句（點 🔊 聽）。下方「助詞練習」是 JLPT 最常見的填空題型。</p>' +
+    var main = '<p class="count-note">每個助詞的全部用法，附課別、說明、例句（點喇叭圖示聽）。下方「助詞練習」是 JLPT 最常見的填空題型。</p>' +
       '<div class="listen-controls"><button class="btn primary" id="partDrillBtn">助詞練習（10題）</button></div>';
     PARTICLES.forEach(function(x){
       if (partFilter && x.p !== partFilter) return;
@@ -1105,7 +1038,7 @@
       });
       main += '</div>';
     });
-    content.innerHTML = '<div class="list-layout"><div class="list-main">' + main + '</div>' + side + '</div>';
+    mountLayout(main, side);
     document.getElementById("partDrillBtn").addEventListener("click", function(){ startPartDrill(); renderParticles(); });
     content.querySelectorAll("[data-pp]").forEach(function(c){ c.addEventListener("click", function(){ partFilter = c.getAttribute("data-pp") || ""; renderParticles(); }); });
     wireSpeakers();
@@ -1161,94 +1094,211 @@
   }
 
   // ---------- Flashcards ----------
-  var fcState = { filter: "all", deck: [], pos: 0, flipped: false };
+  var fcState = { filter: "all", tag: "", deck: [], pos: 0, flipped: false };
+  var FC_KEY = "jpNotebookAutoplay_v1";
+  var FC_CHOICES = {stop: ["words", "time"], words: [10, 20, 50, 0], minutes: [3, 5, 10, 15], front: [2, 3, 4, 5, 8], back: [2, 3, 4, 5, 8]};
+  var fcSet = {stop: "words", words: 20, minutes: 5, front: 3, back: 3, audio: true, hide: false};
+  (function(){
+    try {
+      var o = JSON.parse(localStorage.getItem(FC_KEY) || "{}") || {};
+      Object.keys(FC_CHOICES).forEach(function(k){ if (FC_CHOICES[k].indexOf(o[k]) !== -1) fcSet[k] = o[k]; });
+      ["audio", "hide"].forEach(function(k){ if (typeof o[k] === "boolean") fcSet[k] = o[k]; });
+    } catch (e) {}
+  })();
+  function saveFcSet(){ try { localStorage.setItem(FC_KEY, JSON.stringify(fcSet)); } catch (e) {} }
 
-  function buildDeck(filter){
-    var pool = entries.filter(function(e){ return (filter === "all" || e.category === filter) && e.jp.length <= 60; });
-    for (var i = pool.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1));
-      var t = pool[i]; pool[i] = pool[j]; pool[j] = t;
-    }
-    return pool;
+  function fcPool(){
+    return entries.filter(function(e){
+      return (fcState.filter === "all" || e.category === fcState.filter) && (!fcState.tag || tagsOf(e).indexOf(fcState.tag) !== -1) && e.jp.length <= 60;
+    });
+  }
+
+  function fcCardHtml(e, flipped, hideReading, hint){
+    var canSpeak = e.category !== "grammar", reading = e.reading && e.reading !== e.jp ? escapeHtml(e.reading) : "";
+    var long = e.jp.length > 24 ? " long" : e.jp.length > 9 ? " mid" : "";
+    return '<div class="fc-stage"><div class="fc-card' + (flipped ? ' flipped' : '') + '" id="fcCard" role="button" tabindex="0" aria-label="Flashcard"><div class="fc-card-inner">' +
+      '<div class="fc-face front"><div class="big-jp' + long + '">' + escapeHtml(e.jp) + '</div>' +
+        (reading && !hideReading ? '<div class="fc-reading">' + reading + '</div>' : '') +
+        (canSpeak ? speakerBtn(speakTextFor(e), "big") : '') + '<span class="hint">' + hint + '</span></div>' +
+      '<div class="fc-face back"><div class="fc-word">' + escapeHtml(e.jp) + '</div>' + (reading ? '<div class="fc-reading">' + reading + '</div>' : '') +
+        '<div class="fc-meaning">' + escapeHtml(e.meaning) + '</div>' + (e.notes ? '<div class="fc-notes">' + escapeHtml(e.notes) + '</div>' : '') + '</div>' +
+    '</div></div></div>';
+  }
+  function wireCard(fn){
+    var c = document.getElementById("fcCard");
+    c.addEventListener("click", fn);
+    c.addEventListener("keydown", function(ev){ if (ev.target === c && (ev.key === "Enter" || ev.key === " ")) { ev.preventDefault(); fn(); } });
+  }
+  function optsHtml(list, cur, label){
+    return list.map(function(v){ return '<option value="' + escapeHtml(v) + '"' + (v === cur ? ' selected' : '') + '>' + escapeHtml(label ? label(v) : v) + '</option>'; }).join("");
   }
 
   function renderFlashcards(){
-    if (fcState.deck.length === 0) {
-      fcState.deck = buildDeck(fcState.filter);
-      fcState.pos = 0;
-      fcState.flipped = false;
-    }
+    if (fcAuto) { renderAuto(); return; }
+    var pool = fcPool();
+    if (!fcState.deck.length) { fcState.deck = shuffleArr(pool); fcState.pos = 0; fcState.flipped = false; }
     var deck = fcState.deck;
+    var tagSet = {};
+    entries.forEach(function(e){ if ((fcState.filter === "all" || e.category === fcState.filter) && e.jp.length <= 60) tagsOf(e).forEach(function(t){ tagSet[t] = true; }); });
     var html = '<div class="fc-controls">' +
-      '<select id="fcFilter">' +
-        '<option value="all"' + (fcState.filter === "all" ? " selected" : "") + '>All</option>' +
-        '<option value="vocab"' + (fcState.filter === "vocab" ? " selected" : "") + '>Vocabulary</option>' +
-        '<option value="phrase"' + (fcState.filter === "phrase" ? " selected" : "") + '>Phrases</option>' +
-        '<option value="grammar"' + (fcState.filter === "grammar" ? " selected" : "") + '>Grammar</option>' +
-      '</select>' +
+      '<select id="fcFilter" aria-label="Type">' + optsHtml(["all", "vocab", "phrase", "grammar"], fcState.filter, function(v){ return {all: "All types", vocab: "Vocabulary", phrase: "Phrases", grammar: "Grammar"}[v]; }) + '</select>' +
+      '<select id="fcTag" aria-label="Lesson or category">' + optsHtml([""].concat(Object.keys(tagSet).sort(tagCompare)), fcState.tag, function(v){ return v || "All lessons"; }) + '</select>' +
       '<button class="btn" id="fcShuffle">Shuffle</button>' +
-      '<span class="fc-progress">' + (deck.length ? (fcState.pos + 1) + ' / ' + deck.length : "0 / 0") + '</span>' +
-    '</div>';
-
+      '<span class="fc-progress">' + (deck.length ? (fcState.pos + 1) + ' / ' + deck.length : "0 cards") + '</span></div>';
     if (!deck.length) {
-      html += '<div class="empty-state">No entries in this set yet. Add some, or pick "All".</div>';
-      content.innerHTML = html;
+      content.innerHTML = html + '<div class="empty-state">No cards in this set. Pick another lesson or type.</div>';
       wireFcControls();
       return;
     }
-
-    var e = deck[fcState.pos];
-    var canSpeak = e.category !== "grammar";
-    html += '<div class="fc-stage"><div class="fc-card' + (fcState.flipped ? ' flipped' : '') + '" id="fcCard">' +
-      '<div class="fc-card-inner">' +
-        '<div class="fc-face front">' +
-          '<div class="big-jp">' + escapeHtml(e.jp) + '</div>' +
-          (e.reading ? '<div class="fc-reading">' + escapeHtml(e.reading) + '</div>' : '') +
-          (canSpeak ? '<div class="fc-audio">' + speakerBtn(speakTextFor(e), "big") + '</div>' : '') +
-          '<span class="hint">tap to flip</span>' +
+    html += fcCardHtml(deck[fcState.pos], fcState.flipped, fcSet.hide, "Tap to flip") +
+      '<div class="fc-nav"><button class="btn" id="fcPrev">Previous</button><button class="btn" id="fcNext">Next</button></div>' +
+      '<section class="auto-panel"><h3>Autoplay</h3><p class="count-note">Cards flip by themselves in random order: Japanese first, then the meaning.</p>' +
+        '<div class="auto-grid">' +
+          '<div class="auto-field"><span id="fcStopLbl">Stop after</span><div class="auto-stop" role="group" aria-labelledby="fcStopLbl">' +
+            '<select id="fcStop" aria-label="Stop by words or by time">' + optsHtml(FC_CHOICES.stop, fcSet.stop, function(v){ return v === "words" ? "Words" : "Time"; }) + '</select>' +
+            (fcSet.stop === "words"
+              ? '<select id="fcWords" aria-label="Number of words">' + optsHtml(FC_CHOICES.words, fcSet.words, function(v){ return v ? v + " words" : "All " + pool.length; }) + '</select>'
+              : '<select id="fcMinutes" aria-label="Minutes">' + optsHtml(FC_CHOICES.minutes, fcSet.minutes, function(v){ return v + " minutes"; }) + '</select>') + '</div></div>' +
+          '<label class="auto-field"><span>Japanese side</span><select id="fcFront">' + optsHtml(FC_CHOICES.front, fcSet.front, function(v){ return v + " seconds"; }) + '</select></label>' +
+          '<label class="auto-field"><span>Meaning side</span><select id="fcBack">' + optsHtml(FC_CHOICES.back, fcSet.back, function(v){ return v + " seconds"; }) + '</select></label>' +
         '</div>' +
-        '<div class="fc-face back">' +
-          '<div class="fc-meaning">' + escapeHtml(e.meaning) + '</div>' +
-          (e.notes ? '<div class="fc-notes">' + escapeHtml(e.notes) + '</div>' : '') +
-        '</div>' +
-      '</div>' +
-    '</div></div>';
-
-    html += '<div class="fc-nav"><button class="btn" id="fcPrev">◀ Prev</button><button class="btn primary" id="fcNext">Next ▶</button></div>';
-
+        '<label class="auto-check"><input type="checkbox" id="fcAudio"' + (fcSet.audio ? ' checked' : '') + '> Read the Japanese aloud</label>' +
+        '<label class="auto-check"><input type="checkbox" id="fcHide"' + (fcSet.hide ? ' checked' : '') + '> Hide the reading until the card flips</label>' +
+        '<button class="btn primary wide" id="fcStart">Start autoplay</button></section>';
     content.innerHTML = html;
     wireFcControls();
     wireSpeakers();
-
-    var card = document.getElementById("fcCard");
-    card.addEventListener("click", function(){
-      fcState.flipped = !fcState.flipped;
-      card.classList.toggle("flipped", fcState.flipped);
+    wireCard(function(){ fcState.flipped = !fcState.flipped; document.getElementById("fcCard").classList.toggle("flipped", fcState.flipped); });
+    function go(d){ fcState.pos = (fcState.pos + d + deck.length) % deck.length; fcState.flipped = false; renderFlashcards(); }
+    document.getElementById("fcPrev").addEventListener("click", function(){ go(-1); });
+    document.getElementById("fcNext").addEventListener("click", function(){ go(1); });
+    [["fcStop", "stop"], ["fcWords", "words"], ["fcMinutes", "minutes"], ["fcFront", "front"], ["fcBack", "back"]].forEach(function(p){
+      var el = document.getElementById(p[0]);
+      if (el) el.addEventListener("change", function(){ fcSet[p[1]] = p[1] === "stop" ? el.value : parseInt(el.value, 10); saveFcSet(); if (p[1] === "stop") { renderFlashcards(); document.getElementById("fcStop").focus(); } });
     });
-    document.getElementById("fcPrev").addEventListener("click", function(){
-      fcState.pos = (fcState.pos - 1 + deck.length) % deck.length;
-      fcState.flipped = false;
-      renderFlashcards();
-    });
-    document.getElementById("fcNext").addEventListener("click", function(){
-      fcState.pos = (fcState.pos + 1) % deck.length;
-      fcState.flipped = false;
-      renderFlashcards();
-    });
+    document.getElementById("fcAudio").addEventListener("change", function(ev){ fcSet.audio = ev.target.checked; saveFcSet(); });
+    document.getElementById("fcHide").addEventListener("change", function(ev){ fcSet.hide = ev.target.checked; saveFcSet(); renderFlashcards(); document.getElementById("fcHide").focus(); });
+    document.getElementById("fcStart").addEventListener("click", fcStartAuto);
+    updateFooterCount();
   }
   function wireFcControls(){
-    var sel = document.getElementById("fcFilter");
-    if (sel) sel.addEventListener("change", function(){
-      fcState.filter = sel.value;
-      fcState.deck = [];
-      renderFlashcards();
-    });
-    var sh = document.getElementById("fcShuffle");
-    if (sh) sh.addEventListener("click", function(){
-      fcState.deck = [];
-      renderFlashcards();
-    });
+    document.getElementById("fcFilter").addEventListener("change", function(ev){ fcState.filter = ev.target.value; fcState.tag = ""; fcState.deck = []; renderFlashcards(); });
+    document.getElementById("fcTag").addEventListener("change", function(ev){ fcState.tag = ev.target.value; fcState.deck = []; renderFlashcards(); });
+    document.getElementById("fcShuffle").addEventListener("click", function(){ fcState.deck = []; renderFlashcards(); });
   }
+
+  // ---------- Flashcard autoplay ----------
+  // One clock runs the session: it adds up only the time actually played, so a pause never eats into it.
+  var fcAuto = null, fcLock = null;
+  function fcStartAuto(){
+    var pool = shuffleArr(fcPool());
+    if (!pool.length) return;
+    stopSpeech();
+    fcAuto = {queue: pool, seen: [], i: -1, side: "front", t: 0, total: 0, paused: false, done: false, last: Date.now(),
+      limit: fcSet.stop === "words" ? Math.min(fcSet.words || pool.length, pool.length) : 0, ms: fcSet.stop === "time" ? fcSet.minutes * 60000 : 0};
+    fcAuto.timer = setInterval(fcTick, 100);
+    fcWake(true);
+    fcStep(1);
+    window.scrollTo(0, 0);
+  }
+  function fcEndAuto(){
+    if (!fcAuto) return;
+    clearInterval(fcAuto.timer);
+    fcAuto = null;
+    fcWake(false);
+  }
+  function fcWake(on){
+    if (!on) { if (fcLock) { try { fcLock.release(); } catch (e) {} } fcLock = null; return; }
+    if (!navigator.wakeLock) return;
+    navigator.wakeLock.request("screen").then(function(l){ if (fcAuto && !fcAuto.paused && !fcAuto.done) fcLock = l; else l.release(); }).catch(function(){});
+  }
+  function fcFinished(a){ return a.ms ? a.total >= a.ms : a.i + 1 >= a.limit; }
+  function fcStep(dir){
+    var a = fcAuto;
+    if (dir > 0 && a.i >= 0 && fcFinished(a)) { fcFinish(); return; }
+    a.i = Math.max(0, a.i + dir);
+    while (a.seen.length <= a.i) {
+      if (!a.queue.length) {              // every card has been shown: shuffle again, without an immediate repeat
+        a.queue = shuffleArr(fcPool());
+        if (a.queue.length > 1 && a.queue[0].id === a.seen[a.seen.length - 1].id) a.queue.push(a.queue.shift());
+      }
+      a.seen.push(a.queue.shift());
+    }
+    a.side = "front"; a.t = 0;
+    renderAuto();
+    fcSay();
+  }
+  function fcSay(){
+    var a = fcAuto, e = a.seen[a.i];
+    stopSpeech();
+    if (fcSet.audio && !a.paused && window.speechSynthesis && e.category !== "grammar") speak(speakTextFor(e));
+  }
+  function fcTick(){
+    var a = fcAuto, now = Date.now(), dt = Math.min(now - a.last, 1000);
+    a.last = now;
+    if (a.paused || a.done) return;
+    a.t += dt; a.total += dt;
+    fcMeter();
+    var need = (a.side === "front" ? fcSet.front : fcSet.back) * 1000;
+    if (a.t < need) return;
+    // let a long sentence finish, but never wait more than 8 extra seconds
+    if (a.side === "front" && fcSet.audio && window.speechSynthesis && speechSynthesis.speaking && a.t < need + 8000) return;
+    if (a.side === "front") { a.side = "back"; a.t = 0; document.getElementById("fcCard").classList.add("flipped"); }
+    else fcStep(1);
+  }
+  function fcMeter(){
+    var a = fcAuto, bar = document.getElementById("fcBar"), txt = document.getElementById("fcLeft");
+    if (!bar) return;
+    var share = a.ms ? a.total / a.ms : (a.i + (a.side === "back" ? .5 : 0)) / a.limit;
+    bar.style.width = Math.min(100, share * 100) + "%";
+    var label = a.ms ? (a.total < a.ms ? fmtTime(a.ms - a.total + 999) + " left" : "Last card") : "Word " + (a.i + 1) + " of " + a.limit;
+    if (txt.textContent !== label) txt.textContent = label;
+  }
+  function fcPause(on){
+    var a = fcAuto;
+    if (!a || a.done || a.paused === on) return;
+    a.paused = on;
+    stopSpeech();
+    fcWake(!on);
+    var b = document.getElementById("fcPause");
+    if (b) b.textContent = on ? "Resume" : "Pause";
+    document.getElementById("fcRun").classList.toggle("paused", on);
+  }
+  function renderAuto(){
+    var a = fcAuto;
+    if (a.done) { renderAutoEnd(); return; }
+    var focusId = document.activeElement && document.activeElement.id;
+    content.innerHTML = '<div class="fc-run' + (a.paused ? ' paused' : '') + '" id="fcRun"><div class="fc-meter"><span id="fcLeft"></span><button class="btn" id="fcStopBtn">Stop</button></div><div class="fc-track"><div id="fcBar"></div></div>' +
+      fcCardHtml(a.seen[a.i], a.side === "back", fcSet.hide, "Tap to pause or resume") +
+      '<div class="fc-nav three"><button class="btn" id="fcBackBtn"' + (a.i === 0 ? ' disabled' : '') + '>Back</button><button class="btn primary" id="fcPause">' + (a.paused ? 'Resume' : 'Pause') + '</button><button class="btn" id="fcSkip">Skip</button></div></div>';
+    wireSpeakers();
+    fcMeter();
+    wireCard(function(){ fcPause(!a.paused); });
+    document.getElementById("fcStopBtn").addEventListener("click", fcFinish);
+    document.getElementById("fcPause").addEventListener("click", function(){ fcPause(!a.paused); });
+    document.getElementById("fcBackBtn").addEventListener("click", function(){ fcStep(-1); });
+    document.getElementById("fcSkip").addEventListener("click", function(){ fcStep(1); });
+    if (["fcPause", "fcBackBtn", "fcSkip", "fcCard"].indexOf(focusId) !== -1) document.getElementById(focusId).focus({preventScroll: true});
+  }
+  function fcFinish(){
+    var a = fcAuto;
+    clearInterval(a.timer);
+    a.done = true;
+    stopSpeech();
+    fcWake(false);
+    renderAuto();
+  }
+  function renderAutoEnd(){
+    var a = fcAuto, ids = {}, list = a.seen.filter(function(e){ if (ids[e.id]) return false; ids[e.id] = true; return true; });
+    content.innerHTML = '<div class="auto-end"><h3>' + list.length + ' ' + (list.length === 1 ? 'card' : 'cards') + ' in ' + fmtTime(a.total) + '</h3>' +
+      '<div class="fc-nav"><button class="btn" id="fcSettings">Change settings</button><button class="btn primary" id="fcAgain">New random round</button></div>' +
+      '<h3 class="detail-h">Cards you just saw</h3><div class="entry-list">' + list.map(function(e){ return rowHtml(e, true); }).join("") + '</div></div>';
+    document.getElementById("fcAgain").addEventListener("click", function(){ fcEndAuto(); fcStartAuto(); });
+    document.getElementById("fcSettings").addEventListener("click", function(){ fcEndAuto(); renderFlashcards(); });
+    content.querySelectorAll("[data-open]").forEach(function(row){ row.addEventListener("click", function(){ var e = entriesById(row.getAttribute("data-open")); if (e) openDetail(e); }); });
+    wireSpeakers();
+  }
+  document.addEventListener("visibilitychange", function(){ if (document.hidden) fcPause(true); });
 
   // ---------- Quiz (JLPT-format trainer; all questions original) ----------
   var quizState = null;
@@ -1553,8 +1603,6 @@
       renderList(activeTab);
     } else if (activeTab === "numbers") {
       renderNumbers();
-    } else if (activeTab === "listening") {
-      renderListening();
     } else if (activeTab === "verbs") {
       renderVerbs();
     } else if (activeTab === "patterns") {
@@ -1630,7 +1678,8 @@
     renderTagPicker();
     overlay.classList.remove("hidden");
   }
-  document.getElementById("addFab").addEventListener("click", function(){
+  document.addEventListener("click", function(ev){
+    if (!ev.target.closest("[data-add]")) return;
     resetModal();
     var catField = document.getElementById("f-category");
     if (activeTab === "vocab" || activeTab === "phrase" || activeTab === "grammar") catField.value = activeTab;
